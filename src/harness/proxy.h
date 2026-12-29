@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/util.h"
+#include "platform/platform.h"
 
 namespace dwh {
 
@@ -54,13 +55,13 @@ class ChaosProxy {
   void accept_on(int route);
   void read_from(Conn&, Pipe&);
   void write_to(Conn&, Pipe&, int64_t now);
-  void wake();
 
   std::list<Route> routes_;
   std::vector<Route*> index_;
   std::list<Conn> conns_;
   Rng rng_{0x50726f7879};
-  int wake_fd_;
+  platform::Waker waker_;
+  platform::Poller poller_;
   std::atomic<bool> stop_{false};
   std::thread thread_;
 };

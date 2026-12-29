@@ -2,8 +2,6 @@
 
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -26,7 +24,7 @@ sockaddr_in loopback(int port) {
 }
 
 int listener(int& port) {
-  const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  const int fd = platform::tcp_socket();
   sockaddr_in a = loopback(0);
   socklen_t len = sizeof a;
   if (fd < 0 || bind(fd, reinterpret_cast<sockaddr*>(&a), len) || listen(fd, 64) ||
@@ -49,17 +47,14 @@ int free_port() {
   return port;
 }
 
-ChaosProxy::ChaosProxy() : wake_fd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
-  if (wake_fd_ < 0) throw std::runtime_error("proxy: eventfd failed");
-}
+ChaosProxy::ChaosProxy() = default;
 
 ChaosProxy::~ChaosProxy() {
   stop_ = true;
-  wake();
+  waker_.wake();
   if (thread_.joinable()) thread_.join();
   for (auto& c : conns_) close(c.client), close(c.upstream);
   for (auto& r : routes_) close(r.listen_fd);
-  close(wake_fd_);
 }
 
 int ChaosProxy::add_route(int upstream_port) {
@@ -71,34 +66,29 @@ int ChaosProxy::add_route(int upstream_port) {
 
 void ChaosProxy::start() { thread_ = std::thread([this] { loop(); }); }
 
-void ChaosProxy::wake() {
-  uint64_t one = 1;
-  [[maybe_unused]] auto n = write(wake_fd_, &one, sizeof one);
-}
-
 void ChaosProxy::set_latency(int route, double delay_ms, double jitter_ms) {
   index_.at(route)->delay_ns = int64_t(delay_ms * kMs);
   index_.at(route)->jitter_ns = int64_t(jitter_ms * kMs);
-  wake();
+  waker_.wake();
 }
 void ChaosProxy::set_partition(int route, bool on) {
   index_.at(route)->partition = on;
-  wake();
+  waker_.wake();
 }
 void ChaosProxy::reset_connections(int route) {
   index_.at(route)->reset = true;
-  wake();
+  waker_.wake();
 }
 
 void ChaosProxy::accept_on(int route) {
   Route& r = *index_[route];
   for (;;) {
-    const int c = accept4(r.listen_fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    const int c = platform::accept_socket(r.listen_fd);
     if (c < 0) return;
     // Must not block. A dead process refuses at once, but the published port of
     // a dead container can leave the connect hanging, and one hung connect in
     // this thread would freeze the traffic of every other worker.
-    const int u = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const int u = platform::tcp_socket();
     sockaddr_in a = loopback(r.upstream_port);
     const bool done = u >= 0 && connect(u, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
     if (u < 0 || (!done && errno != EINPROGRESS)) {
@@ -143,7 +133,7 @@ void ChaosProxy::write_to(Conn& c, Pipe& p, int64_t now) {
   while (!p.queue.empty() && p.queue.front().release_ns <= now) {
     Chunk& k = p.queue.front();
     const ssize_t n =
-        send(p.dst, k.data.data() + p.offset, k.data.size() - p.offset, MSG_NOSIGNAL);
+        platform::send_bytes(p.dst, k.data.data() + p.offset, k.data.size() - p.offset);
     if (n < 0) {
       if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) c.dead = true;
       return;
@@ -162,7 +152,7 @@ void ChaosProxy::loop() {
   std::vector<pollfd> fds;
   while (!stop_) {
     fds.clear();
-    fds.push_back({wake_fd_, POLLIN, 0});
+    fds.push_back({waker_.fd(), POLLIN, 0});
     for (auto* r : index_) fds.push_back({r->listen_fd, short(r->partition ? 0 : POLLIN), 0});
     const size_t first = fds.size();
     int64_t now = now_ns(), next = INT64_MAX;
@@ -170,7 +160,7 @@ void ChaosProxy::loop() {
       const bool held = index_[c.route]->partition;
       short client = 0, upstream = 0;
       if (c.connecting) {
-        client = POLLRDHUP;  // the caller may give up first
+        client = platform::kPeerClosed;  // the caller may give up first
         upstream = POLLOUT;
       } else if (!held) {
         auto arm = [&](Pipe& p, short& src, short& dst) {
@@ -188,17 +178,9 @@ void ChaosProxy::loop() {
       fds.push_back({client ? c.client : -1, client, 0});
       fds.push_back({upstream ? c.upstream : -1, upstream, 0});
     }
-    timespec ts{}, *timeout = nullptr;
-    if (next != INT64_MAX) {
-      const int64_t d = std::max<int64_t>(0, next - now);
-      ts = {d / 1'000'000'000, d % 1'000'000'000};
-      timeout = &ts;
-    }
-    if (ppoll(fds.data(), fds.size(), timeout, nullptr) < 0 && errno != EINTR) return;
-    if (fds[0].revents) {
-      uint64_t v;
-      [[maybe_unused]] auto n = read(wake_fd_, &v, sizeof v);
-    }
+    const int64_t timeout = next == INT64_MAX ? -1 : std::max<int64_t>(0, next - now);
+    if (poller_.wait(fds, timeout) < 0 && errno != EINTR) return;
+    if (fds[0].revents) waker_.clear();
     now = now_ns();
     size_t i = first;
     for (auto& c : conns_) {  // new connections are appended after this loop

@@ -1,6 +1,5 @@
 #include "harness/launcher.h"
 
-#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/resource.h>
@@ -10,12 +9,13 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <fstream>
-#include <sstream>
 #include <thread>
 
 #include "common/util.h"
 #include "harness/proxy.h"
+#include "platform/platform.h"
 
 extern char** environ;
 
@@ -37,60 +37,15 @@ void untrack(pid_t p) {
   }
 }
 
-int64_t proc_status_kb(pid_t pid, const char* key) {
-  std::ifstream f("/proc/" + std::to_string(pid) + "/status");
-  for (std::string line; std::getline(f, line);)
-    if (line.rfind(key, 0) == 0) return std::stoll(line.substr(std::string(key).size() + 1));
-  return -1;
-}
-
 // Smallest reading over 300 ms. A single reading can land in the middle of a
 // task, count its buffers as normal use, and set a cap that never bites.
-int64_t proc_status_kb_floor(pid_t pid, const char* key) {
-  int64_t low = proc_status_kb(pid, key);
+int64_t memory_floor(pid_t pid) {
+  int64_t low = platform::memory_bytes(pid);
   for (int i = 0; i < 60 && low >= 0; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    if (const int64_t v = proc_status_kb(pid, key); v >= 0) low = std::min(low, v);
+    if (const int64_t v = platform::memory_bytes(pid); v >= 0) low = std::min(low, v);
   }
   return low;
-}
-
-double proc_cpu_seconds(pid_t pid) {
-  std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
-  std::string all((std::istreambuf_iterator<char>(f)), {});
-  const auto close = all.rfind(')');  // the name field may contain spaces
-  if (close == std::string::npos) return -1;
-  std::istringstream in(all.substr(close + 2));
-  std::string skip;
-  for (int i = 0; i < 11; ++i) in >> skip;
-  double user = 0, sys = 0;
-  in >> user >> sys;
-  return (user + sys) / double(sysconf(_SC_CLK_TCK));
-}
-
-pid_t spawn(const std::vector<std::string>& argv, const std::string& log) {
-  std::vector<char*> a;
-  for (auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
-  a.push_back(nullptr);
-  posix_spawn_file_actions_t fa;
-  posix_spawn_file_actions_init(&fa);
-  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-  posix_spawn_file_actions_adddup2(&fa, 1, 2);
-  posix_spawn_file_actions_addclosefrom_np(&fa, 3);  // do not leak harness sockets
-  posix_spawnattr_t at;
-  posix_spawnattr_init(&at);
-  sigset_t none;
-  sigemptyset(&none);
-  posix_spawnattr_setsigmask(&at, &none);
-  posix_spawnattr_setpgroup(&at, 0);  // a terminal Ctrl-C must reach the harness only
-  posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP);
-  pid_t pid = -1;
-  const int e = posix_spawnp(&pid, a[0], &fa, &at, a.data(), environ);
-  posix_spawn_file_actions_destroy(&fa);
-  posix_spawnattr_destroy(&at);
-  if (e) throw std::runtime_error("cannot run " + argv[0] + ": " + strerror(e));
-  return pid;
 }
 
 std::string describe(int status) {
@@ -122,14 +77,14 @@ class ProcessLauncher final : public Launcher {
     W& w = w_[size_t(i)];
     if (w.pid > 0 || quit_) return;
     std::vector<std::string> argv;
-    if (!suite_.worker_cpus.empty()) argv = {"taskset", "-c", suite_.worker_cpus[size_t(i)]};
+    if (!suite_.worker_cpus.empty()) argv = platform::pin_command(suite_.worker_cpus[size_t(i)]);
     argv.insert(argv.end(), command_.begin(), command_.end());
     for (std::string a : {std::string("--listen"), "127.0.0.1:" + std::to_string(w.port),
                           std::string("--id"), "worker_" + std::to_string(i),
                           std::string("--threads"), std::to_string(suite_.threads),
                           std::string("--ledger"), ledger})
       argv.push_back(a);
-    w.pid = spawn(argv, log_dir_ + "/worker_" + std::to_string(i) + ".log");
+    w.pid = platform::spawn(argv, log_dir_ + "/worker_" + std::to_string(i) + ".log");
     track(w.pid);
   }
 
@@ -155,11 +110,11 @@ class ProcessLauncher final : public Launcher {
     { std::lock_guard l(m_); p = w_[size_t(i)].pid; }
     int64_t cap = 0;
     if (headroom_mb > 0) {
-      const int64_t kb = p > 0 ? proc_status_kb_floor(p, "VmRSS:") : -1;
-      if (kb < 0) throw std::runtime_error("memory_limit: worker is not running");
-      cap = kb + int64_t(headroom_mb) * 1024;
+      const int64_t used = p > 0 ? memory_floor(p) : -1;
+      if (used < 0) throw std::runtime_error("memory_limit: worker is not running");
+      cap = used + int64_t(headroom_mb) * 1024 * 1024;
     }
-    { std::lock_guard l(m_); w_[size_t(i)].rss_cap_kb = cap; }
+    { std::lock_guard l(m_); w_[size_t(i)].memory_cap = cap; }
     cv_.notify_all();
   }
 
@@ -167,10 +122,10 @@ class ProcessLauncher final : public Launcher {
     std::lock_guard l(m_);
     W& w = w_[size_t(i)];
     if (w.pid <= 0) return {0, w.cpu_dead, false};
-    const int64_t kb = proc_status_kb(w.pid, "VmRSS:");
-    const double cpu = proc_cpu_seconds(w.pid);
-    if (kb < 0 || cpu < 0) return {0, w.cpu_dead, false};
-    return {kb * 1024, w.cpu_dead + cpu, true};
+    const int64_t memory = platform::memory_bytes(w.pid);
+    const double cpu = platform::cpu_seconds(w.pid);
+    if (memory < 0 || cpu < 0) return {0, w.cpu_dead, false};
+    return {memory, w.cpu_dead + cpu, true};
   }
 
   std::vector<Exit> collect_exits() override {
@@ -193,7 +148,7 @@ class ProcessLauncher final : public Launcher {
   }
 
  private:
-  struct W { int port = 0; pid_t pid = -1; double cpu_dead = 0, share = 1; int64_t rss_cap_kb = 0; };
+  struct W { int port = 0; pid_t pid = -1; double cpu_dead = 0, share = 1; int64_t memory_cap = 0; };
 
   static void reaped(W& w, const rusage& ru) {
     untrack(w.pid);
@@ -213,7 +168,7 @@ class ProcessLauncher final : public Launcher {
   void memory_loop() {
     std::unique_lock l(m_);
     auto capped = [&] {
-      return std::any_of(w_.begin(), w_.end(), [](const W& w) { return w.rss_cap_kb > 0; });
+      return std::any_of(w_.begin(), w_.end(), [](const W& w) { return w.memory_cap > 0; });
     };
     while (!quit_) {
       if (!capped()) {
@@ -222,7 +177,7 @@ class ProcessLauncher final : public Launcher {
       }
       // Killed but not reaped, so collect_exits() reports it like any other exit.
       for (auto& w : w_)
-        if (w.rss_cap_kb > 0 && w.pid > 0 && proc_status_kb(w.pid, "VmRSS:") > w.rss_cap_kb)
+        if (w.memory_cap > 0 && w.pid > 0 && platform::memory_bytes(w.pid) > w.memory_cap)
           ::kill(w.pid, SIGKILL);
       cv_.wait_for(l, std::chrono::milliseconds(3));
     }
@@ -231,6 +186,7 @@ class ProcessLauncher final : public Launcher {
   // Duty-cycles SIGSTOP/SIGCONT over 50 ms, which is close to what a CFS quota
   // does and needs no cgroup permissions.
   void throttle_loop() {
+    const platform::PunctualThread punctual;
     constexpr double kPeriod = 50;
     std::unique_lock l(m_);
     while (!quit_) {
@@ -267,7 +223,7 @@ class ProcessLauncher final : public Launcher {
 std::string docker(std::vector<std::string> args, bool must_succeed = true) {
   args.insert(args.begin(), "docker");
   int p[2];
-  if (pipe2(p, O_CLOEXEC)) throw std::runtime_error("pipe failed");
+  if (!platform::make_pipe(p)) throw std::runtime_error("pipe failed");
   std::vector<char*> a;
   for (auto& s : args) a.push_back(s.data());
   a.push_back(nullptr);
@@ -363,7 +319,7 @@ class DockerLauncher final : public Launcher {
     const int full = suite_.docker_memory_mb;
     int mb = full;
     if (headroom_mb > 0 && w.running)
-      mb = std::min<int>(full, int(proc_status_kb_floor(w.pid, "VmRSS:") / 1024) + headroom_mb);
+      mb = std::min<int>(full, int(memory_floor(w.pid) / (1024 * 1024)) + headroom_mb);
     // The kernel charges page cache too and refuses a cap below current use, so
     // step up until it accepts one.
     for (;; mb += 4) {
@@ -379,11 +335,11 @@ class DockerLauncher final : public Launcher {
     std::lock_guard l(m_);
     W& w = w_[size_t(i)];
     if (!w.running) return {0, w.cpu_dead, false};
-    const int64_t kb = proc_status_kb(w.pid, "VmRSS:");
-    const double cpu = proc_cpu_seconds(w.pid);
-    if (kb < 0 || cpu < 0) return {0, w.cpu_dead, false};
+    const int64_t memory = platform::memory_bytes(w.pid);
+    const double cpu = platform::cpu_seconds(w.pid);
+    if (memory < 0 || cpu < 0) return {0, w.cpu_dead, false};
     w.cpu_live = cpu;
-    return {kb * 1024, w.cpu_dead + cpu, true};
+    return {memory, w.cpu_dead + cpu, true};
   }
   std::vector<Exit> collect_exits() override {
     std::lock_guard l(m_);
@@ -420,7 +376,7 @@ class DockerLauncher final : public Launcher {
   };
   static std::string mem(int mb) { return std::to_string(mb) + "m"; }
   static void bank_cpu(W& w) {
-    const double cpu = proc_cpu_seconds(w.pid);
+    const double cpu = platform::cpu_seconds(w.pid);
     w.cpu_dead += cpu >= 0 ? cpu : w.cpu_live;
     w.cpu_live = 0;
   }
@@ -435,8 +391,14 @@ class DockerLauncher final : public Launcher {
 
 }  // namespace
 
+void check_launcher(const Suite& s) {
+  if (s.launcher == "docker" && !platform::can_run_containers())
+    throw ConfigError("launcher: docker needs a Linux host; use launcher: process here");
+}
+
 std::unique_ptr<Launcher> make_launcher(const Suite& s, const Variant& v,
                                         const std::string& run_id, const std::string& log_dir) {
+  check_launcher(s);
   if (s.launcher == "docker") {
     if (v.image.empty()) throw ConfigError("docker launcher needs an image for each variant");
     return std::make_unique<DockerLauncher>(s, v, run_id, log_dir);

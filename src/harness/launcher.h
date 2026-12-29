@@ -13,7 +13,7 @@ namespace dwh {
 class Launcher {
  public:
   struct Exit { int worker; std::string reason; };
-  struct Usage { int64_t rss_bytes = 0; double cpu_seconds = 0; bool ok = false; };
+  struct Usage { int64_t memory_bytes = 0; double cpu_seconds = 0; bool ok = false; };
 
   virtual ~Launcher() = default;
   virtual std::string ledger_host() = 0;     // interface workers can reach
@@ -27,6 +27,9 @@ class Launcher {
   virtual int port(int worker) const = 0;
   virtual void stop_all() = 0;
 };
+
+// Throws ConfigError if this host cannot run the suite's launcher.
+void check_launcher(const Suite&);
 
 std::unique_ptr<Launcher> make_launcher(const Suite&, const Variant&, const std::string& run_id,
                                         const std::string& log_dir);

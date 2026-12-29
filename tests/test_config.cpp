@@ -3,6 +3,8 @@
 #include <filesystem>
 
 #include "harness/config.h"
+#include "harness/launcher.h"
+#include "platform/platform.h"
 
 using namespace dwh;
 
@@ -63,4 +65,30 @@ TEST(Config, FaultFieldsAreChecked) {
   rejects(kOpen + "    faults: [{type: meteor, at_progress: 0.5}]\n", "unknown fault type");
   rejects(kOpen + "    faults: [{type: stall_commit, target: 0, at_progress: 0.5, duration_ms: 10}]\n",
           "attempt_timeout_ms");
+}
+TEST(Config, CpuPinningNeedsSupport) {
+  const std::string text = "workers: {count: 2, cpus: [\"0\", \"1\"]}\n" + suite(kOpen);
+  if (platform::can_pin_cpus()) {
+    EXPECT_NO_THROW(parse_suite(text));
+    return;
+  }
+  try {
+    parse_suite(text);
+    FAIL() << "accepted workers.cpus";
+  } catch (const ConfigError& e) {
+    EXPECT_NE(std::string(e.what()).find("cpus is not supported on macOS"), std::string::npos) << e.what();
+  }
+}
+TEST(Config, DockerLauncherNeedsLinuxHost) {
+  const Suite s = parse_suite("launcher: docker\n" + suite(kOpen));
+  if (platform::can_run_containers()) {
+    EXPECT_NO_THROW(check_launcher(s));
+    return;
+  }
+  try {
+    check_launcher(s);
+    FAIL() << "accepted launcher: docker";
+  } catch (const ConfigError& e) {
+    EXPECT_NE(std::string(e.what()).find("needs a Linux host"), std::string::npos) << e.what();
+  }
 }

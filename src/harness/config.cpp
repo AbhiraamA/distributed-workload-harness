@@ -8,6 +8,8 @@
 #include <set>
 #include <sstream>
 
+#include "platform/platform.h"
+
 namespace dwh {
 namespace {
 
@@ -240,6 +242,8 @@ void validate(const Suite& s) {
   if (s.threads < 1) fail("workers", "threads must be at least 1");
   if (!s.worker_cpus.empty() && int(s.worker_cpus.size()) != s.workers)
     fail("workers", "cpus needs one entry per worker");
+  if (!s.worker_cpus.empty() && !platform::can_pin_cpus())
+    fail("workers", "cpus is not supported on macOS, which cannot pin a process to CPUs; remove it");
   if (s.scenarios.empty()) fail("suite", "no scenarios");
   std::set<std::string> names;
   for (const auto& c : s.scenarios) {

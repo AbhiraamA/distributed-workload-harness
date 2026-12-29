@@ -78,6 +78,8 @@ int run(int argc, char** argv) {
     return 0;
   }
 
+  check_launcher(suite);
+
   struct sigaction sa{};
   sa.sa_handler = on_signal;
   sigaction(SIGINT, &sa, nullptr);

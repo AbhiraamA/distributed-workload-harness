@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "platform/platform.h"
+
 namespace dwh {
 
 struct Dispatcher::Call {
@@ -248,6 +250,7 @@ void Dispatcher::on_done(Done& d) {
 }
 
 void Dispatcher::run() {
+  const platform::PunctualThread punctual;  // a late arrival counts as latency
   const bool open = s_.load.mode == LoadMode::kOpen;
   const uint32_t total = uint32_t(requests_.size());
   const int cap = int(open ? s_.load.max_in_flight : s_.load.concurrency);

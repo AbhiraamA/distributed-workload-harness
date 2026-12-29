@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -12,6 +13,9 @@
 using namespace dwh;
 
 namespace {
+// As in the harness. Not every system can suppress SIGPIPE per call.
+[[maybe_unused]] const auto kIgnoreSigpipe = signal(SIGPIPE, SIG_IGN);
+
 // Echo server for a single connection at a time.
 struct Echo {
   int fd, port = 0;
@@ -35,7 +39,7 @@ struct Echo {
         char b[65536];
         for (ssize_t k; (k = recv(c, b, sizeof b, 0)) > 0;)
           for (ssize_t off = 0; off < k;) {
-            const ssize_t w = send(c, b + off, size_t(k - off), MSG_NOSIGNAL);
+            const ssize_t w = send(c, b + off, size_t(k - off), 0);
             if (w <= 0) break;
             off += w;
           }
@@ -78,7 +82,7 @@ TEST_F(Fixture, PassesLargeDataIntact) {
   for (auto& c : out) c = char(r.next());
   std::thread w([&] {
     for (size_t off = 0; off < out.size();) {
-      const ssize_t n = send(fd, out.data() + off, out.size() - off, MSG_NOSIGNAL);
+      const ssize_t n = send(fd, out.data() + off, out.size() - off, 0);
       ASSERT_GT(n, 0);
       off += size_t(n);
     }
@@ -117,7 +121,8 @@ TEST_F(Fixture, ResetBreaksTheConnection) {
 }
 
 // A listener with a full backlog drops SYNs, so connecting to it hangs, as it
-// does for a dead container. Other routes must not notice.
+// does for a dead container. Other routes must not notice. The backlog is 1
+// because macOS reads 0 as "use the default", which is 128.
 TEST(Proxy, HangingUpstreamDoesNotStallOtherRoutes) {
   Echo echo;
   const int stuck = socket(AF_INET, SOCK_STREAM, 0);
@@ -126,13 +131,15 @@ TEST(Proxy, HangingUpstreamDoesNotStallOtherRoutes) {
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   socklen_t n = sizeof a;
   ASSERT_EQ(bind(stuck, reinterpret_cast<sockaddr*>(&a), n), 0);
-  listen(stuck, 0);
+  listen(stuck, 1);
   getsockname(stuck, reinterpret_cast<sockaddr*>(&a), &n);
   std::vector<int> fill;
   for (int i = 0; i < 4; ++i) {
-    fill.push_back(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
+    fill.push_back(platform::tcp_socket());
     (void)!connect(fill.back(), reinterpret_cast<sockaddr*>(&a), n);
   }
+  pollfd last{fill.back(), POLLOUT, 0};
+  ASSERT_EQ(poll(&last, 1, 100), 0) << "connecting to the full listener did not hang";
   ChaosProxy proxy;
   const int good = proxy.add_route(echo.port), bad = proxy.add_route(ntohs(a.sin_port));
   proxy.start();
