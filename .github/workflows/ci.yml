@@ -40,9 +40,7 @@ jobs:
       # Correctness under faults only. Shared macOS runners are too noisy to
       # gate performance on.
       - name: Fault scenarios
-        run: |
-          ./build/dwh run --config configs/gate.yaml --out results/macos --only \
-            crash_after_commit,zombie_worker,network_partition,storage_outage,storage_ambiguous,duplicate_delivery,degraded_worker,memory_pressure
+        run: scripts/fault_scenarios.sh build results/macos
       - uses: actions/upload-artifact@v4
         if: always()
         with:

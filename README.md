@@ -149,7 +149,8 @@ ctest --test-dir build-asan
 ## CI
 
 Every push builds and runs the unit tests on Linux and macOS, and the fault scenarios on macOS.
-Performance is never gated on the macOS runners. Pull requests also build the base commit on the same runner
+Performance is never gated on the macOS runners. A macOS scenario that could not be measured
+(`INVALID`) is attempted up to three times; a failure is never retried. Pull requests also build the base commit on the same runner
 and compare the two there (`.github/workflows/ci.yml`). Inconclusive results warn instead of blocking. Shared runners are noisy: run
 `dwh run --aa` (baseline against itself) a few times there and widen any gate that does not pass.
 
