@@ -22,6 +22,32 @@ jobs:
           cmake -S . -B build -G Ninja
           ninja -C build
           ctest --test-dir build --output-on-failure
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install cmake ninja pkgconf grpc protobuf yaml-cpp nlohmann-json googletest
+      - name: Unit tests
+        run: |
+          cmake -S . -B build -G Ninja
+          ninja -C build
+          ctest --test-dir build --output-on-failure
+      # Correctness under faults only. Shared macOS runners are too noisy to
+      # gate performance on.
+      - name: Fault scenarios
+        run: |
+          ./build/dwh run --config configs/gate.yaml --out results/macos --only \
+            crash_after_commit,zombie_worker,network_partition,storage_outage,storage_ambiguous,duplicate_delivery,degraded_worker,memory_pressure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-results
+          path: results
   gate:
     if: github.event_name == 'pull_request'
     needs: test
