@@ -1,13 +1,17 @@
 cmake_minimum_required(VERSION 3.22)
-project(dwh VERSION 1.0.0 LANGUAGES CXX)
+project(dwh VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  message(FATAL_ERROR "The harness uses /proc, ppoll and eventfd. Build it on Linux or in the dev container.")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(PLATFORM_SOURCE src/platform/linux.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(PLATFORM_SOURCE src/platform/macos.cpp)
+else()
+  message(FATAL_ERROR "Unsupported system ${CMAKE_SYSTEM_NAME}. Build on Linux or macOS.")
 endif()
 
 option(DWH_BUILD_TESTS "Build unit tests" ON)
@@ -54,7 +58,7 @@ target_compile_definitions(worker_mutant PRIVATE DWH_MUTANTS)
 add_library(harness STATIC
   src/oracle/oracle.cpp src/harness/config.cpp src/harness/ledger.cpp src/harness/proxy.cpp
   src/harness/launcher.cpp src/harness/dispatcher.cpp src/harness/stats.cpp
-  src/harness/runner.cpp src/harness/analysis.cpp)
+  src/harness/runner.cpp src/harness/analysis.cpp src/platform/posix.cpp ${PLATFORM_SOURCE})
 target_include_directories(harness PUBLIC src)
 target_link_libraries(harness PUBLIC dwh_proto PkgConfig::YAML nlohmann_json::nlohmann_json
                       PRIVATE dwh_warnings)
@@ -65,9 +69,17 @@ if(DWH_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
   add_executable(unit_tests tests/test_stats.cpp tests/test_config.cpp tests/test_oracle.cpp
-                 tests/test_ledger.cpp tests/test_proxy.cpp tests/test_analysis.cpp)
+                 tests/test_ledger.cpp tests/test_proxy.cpp tests/test_analysis.cpp
+                 tests/test_platform.cpp)
   target_link_libraries(unit_tests PRIVATE harness kernels GTest::gtest_main dwh_warnings)
-  target_compile_definitions(unit_tests PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  target_compile_definitions(unit_tests PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                             TEST_CHILD="$<TARGET_FILE:test_child>")
+  add_dependencies(unit_tests test_child)
+  # Stands in for a worker, so it is never sanitized: AddressSanitizer replaces the
+  # allocator whose behaviour is under test.
+  add_executable(test_child tests/child.cpp)
+  target_compile_options(test_child PRIVATE -fno-sanitize=all)
+  target_link_options(test_child PRIVATE -fno-sanitize=all)
   include(GoogleTest)
   gtest_discover_tests(unit_tests)
 endif()

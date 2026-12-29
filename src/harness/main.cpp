@@ -26,7 +26,8 @@ options:
   --only NAME[,NAME]       run only these scenarios
   --out DIR                output directory (default: results)
 
-exit codes: 0 pass, 1 fail, 2 inconclusive, 3 invalid measurement, 64 usage or config error
+exit codes: 0 pass, 1 fail, 2 inconclusive, 3 invalid measurement, 4 harness error,
+            64 usage or config error
 )";
 
 void on_signal(int sig) {
@@ -77,6 +78,8 @@ int run(int argc, char** argv) {
     std::cout << "ok: " << suite.scenarios.size() << " scenario(s)\n";
     return 0;
   }
+
+  check_launcher(suite);
 
   struct sigaction sa{};
   sa.sa_handler = on_signal;
@@ -145,6 +148,6 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     kill_all_processes_from_signal();
     std::cerr << "error: " << e.what() << "\n";
-    return 3;
+    return 4;  // not 3: CI retries an invalid measurement, never an error
   }
 }

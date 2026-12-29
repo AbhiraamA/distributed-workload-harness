@@ -163,7 +163,7 @@ RunResult run_once(const Suite& suite, const Scenario& s, const Variant& v,
     if (!measuring) return;
     for (int i = 0; i < suite.workers; ++i) {
       const auto u = launcher->usage(i);
-      if (u.ok) rss[size_t(i)].push_back({double(d.completed_by(i)), double(u.rss_bytes)});
+      if (u.ok) rss[size_t(i)].push_back({double(d.completed_by(i)), double(u.memory_bytes)});
     }
   };
   std::thread monitor([&] {
@@ -291,8 +291,8 @@ RunResult run_once(const Suite& suite, const Scenario& s, const Variant& v,
     triggers.push_back({s.load.warmup + uint32_t(s.faults[k].at_progress * s.load.requests), k});
   d.on_admit = [&](uint32_t i) {
     if (i == s.load.warmup) timeline.at(0, [&] { cpu_before = total_cpu(); measuring = true; });
-    for (auto& [at, k] : triggers)
-      if (at == i) timeline.at(0, [&inject, k = k] { inject(k); });
+    for (auto& [at, fault] : triggers)
+      if (at == i) timeline.at(0, [&inject, k = fault] { inject(k); });
   };
 
   d.run();
