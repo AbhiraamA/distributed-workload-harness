@@ -88,8 +88,32 @@ container would require mounting the Docker socket, which gives root on the host
 Event order comes only from the harness's monotonic clock. Workers report durations, never
 timestamps, because clocks on different machines disagree.
 
+## Platforms
+
+Linux is the reference. Code that depends on the operating system sits behind `src/platform/platform.h`,
+with one implementation per system chosen by CMake.
+
+**Memory on macOS is the physical footprint.** It is what the kernel charges to a process. Resident size
+keeps counting pages the allocator has already given back. The memory cap and the leak gate use the same
+reading.
+
+**Freed memory must leave the reading.** By default the macOS allocator keeps freed large blocks, and they
+stay charged to the process. A worker then sits at its peak, the cap is set above that peak, and
+`memory_limit` never kills anything. The harness reported such runs as `INVALID`. Workers are therefore
+started with `MallocLargeCache=0`, which unmaps large blocks when they are freed, as glibc does.
+
+**The proxy waits on a kqueue inside `poll`.** `poll` alone rounds timeouts up to a millisecond, and misses a
+peer that hangs up during the wait while unread data is queued. The timer uses `NOTE_CRITICAL`, because
+coalescing would otherwise deliver a 20 ms delay about 4 ms late.
+
+**The load generator asks macOS to wake it on time.** Coalescing also applies to ordinary timed waits. It
+put the generator 6 to 10 ms behind schedule, which counts as latency because latency runs from the
+scheduled start. The generator thread uses the time-constraint policy, which ends waits within 0.1 ms.
+
 ## Not covered
 
 - **Several machines.** This needs a remote launcher and an authenticated channel.
+- **Containers and CPU pinning on macOS.** Containers run in a virtual machine there, so their processes
+  and bridge network cannot be reached from the host.
 - **Trends across commits.** `report.json` holds the data a change-point detector would use.
 - **Harness crashes.** If the harness dies, the run is lost and must be started again.

@@ -3,7 +3,7 @@
 Runs a baseline and a candidate build of a distributed worker under the same load, injects failures,
 and rejects the candidate if it loses, duplicates or corrupts work, or gets measurably slower.
 
-C++20 · gRPC · Docker · Linux
+C++20 · gRPC · Docker · Linux · macOS
 
 ```mermaid
 flowchart LR
@@ -53,7 +53,18 @@ ctest --test-dir build
   --candidate "./build/worker_mutant --mutant tail_latency"   # a build that must fail
 ```
 
-macOS or Windows: build and run inside the dev image.
+macOS, natively:
+
+```bash
+brew install cmake ninja pkgconf grpc protobuf yaml-cpp nlohmann-json googletest
+cmake -S . -B build -G Ninja && ninja -C build
+ctest --test-dir build
+./build/dwh run --config configs/gate.yaml
+```
+
+Linux is the reference for performance results; see [macOS](#macos) for what differs.
+
+Windows, or Linux results on any machine: build and run inside the dev image.
 
 ```bash
 docker build --target dev -t dwh-dev .
@@ -110,9 +121,35 @@ right reason and must not reject the correct worker.
 outside the worker, so any binary that implements `proto/dwh.proto` and accepts `--listen`, `--id`,
 `--threads` and `--ledger` can be tested unmodified.
 
+## macOS
+
+Every fault and every correctness check works natively. These do not:
+
+| Not supported | What happens |
+|---|---|
+| `workers.cpus` | Config error. macOS cannot pin a process to CPUs |
+| `launcher: docker` | Error when the run starts. It needs a Linux host |
+
+Compare builds for performance on Linux. A Mac moves work between fast and efficient cores and changes
+speed with heat and power source, so use native timing results as a first look only.
+
+Memory is the physical footprint instead of the resident size, so absolute values differ from Linux.
+Workers are started with `MallocLargeCache=0` so that memory they free is returned to the system, as it is
+on Linux. Set the variable yourself to override it. [docs/DESIGN.md](docs/DESIGN.md#platforms) has the reasons.
+
+To run the unit tests with sanitizers, turn off one check that gives false reports because the Homebrew
+libraries are not built with AddressSanitizer:
+
+```bash
+export ASAN_OPTIONS=detect_container_overflow=0
+cmake -S . -B build-asan -G Ninja -DDWH_SANITIZE=address,undefined && ninja -C build-asan
+ctest --test-dir build-asan
+```
+
 ## CI
 
-Every push builds and runs the unit tests. Pull requests also build the base commit on the same runner
+Every push builds and runs the unit tests on Linux and macOS, and the fault scenarios on macOS.
+Performance is never gated on the macOS runners. Pull requests also build the base commit on the same runner
 and compare the two there (`.github/workflows/ci.yml`). Inconclusive results warn instead of blocking. Shared runners are noisy: run
 `dwh run --aa` (baseline against itself) a few times there and widen any gate that does not pass.
 
