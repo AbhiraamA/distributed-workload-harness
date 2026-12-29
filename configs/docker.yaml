@@ -1,0 +1,60 @@
+# The same checks against containers, with cgroup limits. Linux only: the
+# harness reads /proc and reaches workers over the default bridge.
+#   docker build --target worker -t dwh-worker .
+#   ./build/dwh run --config configs/docker.yaml --out results/docker
+name: docker
+seed: 42
+launcher: docker
+max_generator_lag_ms: 10
+workers: {count: 4, threads: 1}
+docker: {cpus: 1, memory_mb: 256}
+
+variants:
+  baseline: {image: dwh-worker}
+  candidate: {image: dwh-worker}
+
+scenarios:
+  - name: steady
+    mode: compare
+    rounds: 5
+    workload:
+      - {op: matmul, size: 96, weight: 3}
+      - {op: sort, size: 20000, weight: 1}
+    load: {mode: open, rate_rps: 200, warmup_requests: 200, requests: 1000}
+    gates:
+      p50_ms: {max_regression: 0.20}
+      p99_ms: {max_regression: 0.60}
+      cpu_ms_per_request: {max_regression: 0.15}
+
+  - name: crash_after_commit
+    mode: verify
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 150, warmup_requests: 100, requests: 900}
+    faults: [{type: kill_after_commit, target: 2, at_progress: 0.3, restart_after_ms: 500}]
+    limits: {error_rate: 0, recovery_ms: 2000}
+
+  - name: zombie_worker
+    mode: verify
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 150, warmup_requests: 100, requests: 900}
+    client: {attempt_timeout_ms: 400, deadline_ms: 4000}
+    faults: [{type: stall_commit, target: 1, at_progress: 0.3, duration_ms: 1500}]
+    limits: {error_rate: 0}
+
+  # A CFS quota only bites when a period's work exceeds it, so the share has to
+  # be below what this load needs (about 3% of a CPU per worker).
+  - name: degraded_worker
+    mode: verify
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 150, warmup_requests: 100, requests: 900}
+    faults: [{type: cpu_throttle, target: 3, at_progress: 0.3, cpu_share: 0.015, duration_ms: 1500}]
+    limits: {error_rate: 0}
+
+  - name: memory_pressure
+    mode: verify
+    workload: [{op: aggregate, size: 2200000}]
+    distinct_inputs: 8
+    load: {mode: open, rate_rps: 15, warmup_requests: 20, requests: 120}
+    client: {attempt_timeout_ms: 2000, deadline_ms: 8000}
+    faults: [{type: memory_limit, target: 1, at_progress: 0.2, headroom_mb: 8, duration_ms: 2000}]
+    limits: {error_rate: 0}

@@ -1,0 +1,17 @@
+# 8 workers, 100,000 tasks in 300 s, and worker 3 lost at the 60 s mark (20% of
+# the way through). It is killed right after storing a result, the hardest
+# moment. Takes about five minutes.
+name: worker-failure
+seed: 42
+workers: {count: 8, threads: 1}
+variants:
+  candidate: {command: [./build/worker]}
+scenarios:
+  - name: worker_failure_test
+    mode: verify
+    workload: [{op: matmul, size: 96}]
+    distinct_inputs: 64
+    load: {mode: open, rate_rps: 333.4, warmup_requests: 500, requests: 100000}
+    faults:
+      - {type: kill_after_commit, target: 3, at_progress: 0.2, restart_after_ms: 5000}
+    limits: {error_rate: 0.001, recovery_ms: 2000}

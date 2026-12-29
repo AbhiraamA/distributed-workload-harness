@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ cmake ninja-build pkg-config \
+            libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc \
+            libyaml-cpp-dev nlohmann-json3-dev libgtest-dev
+      - name: Unit tests
+        run: |
+          cmake -S . -B build -G Ninja
+          ninja -C build
+          ctest --test-dir build --output-on-failure
+  gate:
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ cmake ninja-build pkg-config \
+            libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc \
+            libyaml-cpp-dev nlohmann-json3-dev libgtest-dev
+      - name: Compare with the base branch
+        run: scripts/ci_gate.sh "${{ github.event.pull_request.base.sha }}" results/ci
+      - name: Check that seeded bugs are still caught
+        run: scripts/seeded_bugs.sh build results/seeded_bugs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workload-results
+          path: results

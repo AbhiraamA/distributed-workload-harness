@@ -1,0 +1,136 @@
+# The full pull-request suite: performance first, then one scenario per failure.
+name: gate
+seed: 42
+launcher: process
+max_generator_lag_ms: 10
+
+workers:
+  count: 4
+  threads: 1
+
+variants:
+  baseline:
+    command: [./build/worker]
+  candidate:
+    command: [./build/worker]
+
+scenarios:
+  # Latency at a fixed offered load, no faults. This is the only place latency
+  # is gated.
+  - name: steady
+    mode: compare
+    rounds: 6
+    workload:
+      - {op: matmul, size: 96, weight: 3}
+      - {op: sort, size: 20000, weight: 1}
+      - {op: json_parse, size: 1000, weight: 1}
+      - {op: aggregate, size: 50000, weight: 1}
+    load: {mode: open, rate_rps: 250, arrivals: poisson, warmup_requests: 200, requests: 1500}
+    gates:
+      p50_ms: {max_regression: 0.15}
+      p95_ms: {max_regression: 0.20}
+      p99_ms: {max_regression: 0.35}
+      cpu_ms_per_request: {max_regression: 0.10}
+      rss_growth_bytes_per_request: {max_increase: 4096}
+    limits:
+      error_rate: 0.001
+
+  # Saturation throughput. Needs a closed loop: under open load, throughput only
+  # repeats the offered rate.
+  - name: capacity
+    mode: compare
+    rounds: 5
+    workload:
+      - {op: matmul, size: 96}
+    load: {mode: closed, concurrency: 8, warmup_requests: 200, requests: 2000}
+    gates:
+      throughput_rps: {max_regression: 0.10}
+    limits:
+      error_rate: 0.001
+
+  # The ambiguous failure: the effect is stored, the worker dies before it can
+  # say so, and another worker is asked to do the same task.
+  - name: crash_after_commit
+    mode: verify
+    rounds: 2
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1200}
+    faults:
+      - {type: kill_after_commit, target: 2, at_progress: 0.3, restart_after_ms: 1000}
+    limits: {error_rate: 0, recovery_ms: 1500, attempts_per_request: 1.1}
+
+  # A worker freezes with a write in flight. The task is reassigned and finished
+  # elsewhere, then the frozen worker's write lands late.
+  - name: zombie_worker
+    mode: verify
+    rounds: 1
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1200}
+    client: {attempt_timeout_ms: 400, deadline_ms: 4000}
+    faults:
+      - {type: stall_commit, target: 1, at_progress: 0.3, duration_ms: 1500}
+    limits: {error_rate: 0, recovery_ms: 2000}
+
+  - name: network_partition
+    mode: verify
+    rounds: 1
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1200}
+    client: {attempt_timeout_ms: 400, deadline_ms: 4000}
+    faults:
+      - {type: partition, target: 0, at_progress: 0.3, duration_ms: 1500}
+    limits: {error_rate: 0, recovery_ms: 2000}
+
+  # The dependency goes away. Workers must neither claim success nor flood it.
+  - name: storage_outage
+    mode: verify
+    rounds: 1
+    workload: [{op: aggregate, size: 5000}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1200}
+    client: {max_attempts: 8, deadline_ms: 5000, retry_budget: 1.0}
+    faults:
+      - {type: storage_error, at_progress: 0.3, rate: 1.0, duration_ms: 600}
+    limits: {commits_per_request: 3, attempts_per_request: 2.5, recovery_ms: 2500}
+
+  # The dependency stores the write and then reports failure, so a naive retry
+  # stores it twice.
+  - name: storage_ambiguous
+    mode: verify
+    rounds: 1
+    workload: [{op: aggregate, size: 5000}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1000}
+    faults:
+      - {type: storage_error, at_progress: 0.2, rate: 0.2, duration_ms: 2000, apply_before_error: true}
+    limits: {error_rate: 0.001}
+
+  - name: duplicate_delivery
+    mode: verify
+    rounds: 1
+    workload: [{op: sort, size: 5000}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1000}
+    faults:
+      - {type: duplicate_delivery, at_progress: 0.2, rate: 0.3, duration_ms: 2000}
+    limits: {error_rate: 0}
+
+  - name: degraded_worker
+    mode: verify
+    rounds: 1
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 1200}
+    faults:
+      - {type: cpu_throttle, target: 3, at_progress: 0.2, cpu_share: 0.2, duration_ms: 1500}
+      - {type: latency, target: 0, at_progress: 0.6, delay_ms: 20, jitter_ms: 10, duration_ms: 1000}
+    limits: {error_rate: 0}
+
+  # One task needs 35 MB, so with 8 MB to spare every task on that worker gets it
+  # killed. The others must absorb its work until the cap is lifted.
+  - name: memory_pressure
+    mode: verify
+    rounds: 1
+    workload: [{op: aggregate, size: 2200000}]
+    distinct_inputs: 8
+    load: {mode: open, rate_rps: 20, warmup_requests: 20, requests: 150}
+    client: {attempt_timeout_ms: 2000, deadline_ms: 8000}
+    faults:
+      - {type: memory_limit, target: 1, at_progress: 0.2, headroom_mb: 8, duration_ms: 2000}
+    limits: {error_rate: 0}

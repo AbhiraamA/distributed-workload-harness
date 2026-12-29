@@ -1,0 +1,10 @@
+# gRPC, protobuf and abseil from the distribution are not built with TSan, so
+# it cannot see their synchronisation.
+called_from_lib:libgrpc.so
+called_from_lib:libgrpc++.so
+race:libgrpc
+race:libprotobuf
+race:libabsl
+race:grpc::
+race:grpc_core::
+race:google::protobuf

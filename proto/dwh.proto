@@ -1,0 +1,64 @@
+syntax = "proto3";
+package dwh.v1;
+
+// The contract a system under test (SUT) implements. Anything that speaks
+// Worker on --listen and commits through Ledger can be tested by the harness.
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  MATMUL = 1;      // CPU: n x n integer matrix product, mod 2^64
+  SORT = 2;        // CPU + memory: n 64-bit integers
+  JSON_PARSE = 3;  // allocation-heavy parsing of n records
+  AGGREGATE = 4;   // hash group-by over n rows
+}
+
+service Worker {
+  // Failures are gRPC status codes, never fields in TaskResult: a code tells
+  // the caller whether retrying can help, a free-text string does not.
+  // The deadline travels as gRPC metadata, so it is not a field either.
+  rpc Execute(TaskRequest) returns (TaskResult);
+  rpc Status(StatusRequest) returns (WorkerStatus);
+}
+
+message TaskRequest {
+  string task_id = 1;   // stable across retries: this is the idempotency key
+  Operation operation = 2;
+  uint64 seed = 3;      // inputs are derived from (operation, seed, size)
+  uint32 size = 4;
+  uint32 attempt = 5;   // diagnostic only; must never affect the result
+}
+
+message TaskResult {
+  string task_id = 1;
+  bytes output = 2;     // canonical little-endian bytes, compared exactly
+  uint32 attempt = 3;
+  string worker_id = 4;
+  string incarnation_id = 5;  // changes on every process start
+  double compute_ms = 6;      // worker's own monotonic clock: a duration only
+  double commit_ms = 7;
+}
+
+message StatusRequest {}
+message WorkerStatus {
+  string worker_id = 1;
+  string incarnation_id = 2;
+  uint32 in_flight = 3;
+}
+
+// Durable store the SUT writes to. The harness hosts it, so it has a record of
+// every side effect that survives a worker crash.
+service Ledger {
+  rpc Commit(CommitRequest) returns (CommitReply);
+}
+
+message CommitRequest {
+  string idempotency_key = 1;  // chosen by the SUT; the ledger dedupes on it
+  string task_id = 2;          // audit identity; the harness counts effects by it
+  uint32 attempt = 3;
+  string worker_id = 4;
+  string incarnation_id = 5;
+  bytes output = 6;
+}
+message CommitReply {
+  bool applied = 1;  // false: this key was already committed
+}

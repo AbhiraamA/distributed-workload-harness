@@ -1,0 +1,22 @@
+# The same 800 ms freeze of the only worker, measured two ways. The closed loop
+# stops sending while the worker is frozen, so almost no request records the
+# stall and p99 looks healthy.
+#   ./build/dwh run --config configs/coordinated_omission.yaml --out results/omission
+name: coordinated-omission
+seed: 7
+workers: {count: 1, threads: 1}
+variants:
+  candidate: {command: [./build/worker]}
+scenarios:
+  - name: closed_loop
+    mode: verify
+    workload: [{op: matmul, size: 96}]
+    load: {mode: closed, concurrency: 8, warmup_requests: 100, requests: 2000}
+    client: {attempt_timeout_ms: 3000, deadline_ms: 5000}
+    faults: [{type: pause, target: 0, at_progress: 0.4, duration_ms: 800}]
+  - name: open_loop
+    mode: verify
+    workload: [{op: matmul, size: 96}]
+    load: {mode: open, rate_rps: 200, warmup_requests: 100, requests: 2000}
+    client: {attempt_timeout_ms: 3000, deadline_ms: 5000}
+    faults: [{type: pause, target: 0, at_progress: 0.4, duration_ms: 800}]

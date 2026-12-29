@@ -1,0 +1,4 @@
+build*/
+results*/
+.git/
+.DS_Store
