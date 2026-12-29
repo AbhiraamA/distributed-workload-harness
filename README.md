@@ -74,8 +74,8 @@ docker run --rm -v "$PWD/results:/src/results" dwh-dev ./build/dwh run --config 
 The `-v` part keeps the report in `results/` on your machine after the container exits. Do not use
 `configs/docker.yaml` this way: it starts containers of its own and needs a Linux host.
 
-Exit codes: `0` pass, `1` fail, `2` inconclusive, `3` invalid measurement, `64` bad config. Each run
-writes `report.md`, `report.json`, worker logs and one `requests.csv` per run.
+Exit codes: `0` pass, `1` fail, `2` inconclusive, `3` invalid measurement, `4` harness error, `64` bad
+config. Each run writes `report.md`, `report.json`, worker logs and one `requests.csv` per run.
 
 ## Suites
 
